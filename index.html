@@ -713,7 +713,7 @@ var SCALE_SOURCES = {
 var SEG_ZONES = [["ra","R Arm"],["la","L Arm"],["rl","R Leg"],["ll","L Leg"],["tr","Trunk"]];
 // Entries saved before source tagging existed all came from the Body+ scale
 function statSource(s){ return (s && s.source && SCALE_SOURCES[s.source]) ? s.source : "body_plus"; }
-var BODY_EXTRA_KEYS = ["source","visceral_fat","muscle_mass","seg"];
+var BODY_EXTRA_KEYS = ["source","visceral_fat","muscle_mass","seg","origin","extra"];
 
 function saveBodyStat(stat) {
   save();
@@ -738,9 +738,11 @@ function saveBodyStat(stat) {
     source:       stat.source||null,
     visceral_fat: stat.visceral_fat||null,
     muscle_mass:  stat.muscle_mass||null,
-    seg:          stat.seg||null
+    seg:          stat.seg||null,
+    origin:       stat.origin||null,
+    extra:        stat.extra||null
   };
-  var hasExtra = !!(extra.source||extra.visceral_fat||extra.muscle_mass||extra.seg);
+  var hasExtra = !!(extra.source||extra.visceral_fat||extra.muscle_mass||extra.seg||extra.origin||extra.extra);
   // If the body_source_migration.sql columns don't exist yet, Supabase rejects the row.
   // Try the full row first; on failure retry core fields so a save is never lost.
   var tryFull = hasExtra && ST.bodyExtraCols !== false;
@@ -1454,7 +1456,7 @@ async function runAI() {
   }
 
   // Body stats since last report (all entries, not just 4)
-  const allStats = [...ST.bodyStats].sort((a,b)=>new Date(b.date)-new Date(a.date));
+  const allStats = ST.bodyStats.filter(wdCoachOK).sort((a,b)=>new Date(b.date)-new Date(a.date));
   const periodStats = lastReport ? allStats.filter(s=>new Date(s.date)>=new Date(lastReport.date)) : allStats.slice(0,6);
   const bs = periodStats.length > 0 ? periodStats : allStats.slice(0,4);
 
@@ -1523,6 +1525,7 @@ ${bs.map(s=>`${s.date}: ${s.weight||"—"}lbs / ${s.bf||"—"}% BF${s.bf?" ["+SC
 ${new Set(bs.filter(x=>x.bf).map(x=>statSource(x))).size>1?"NOTE: body fat % comes from different scales (tag in brackets). Bioimpedance scales disagree by a few points, so do NOT read a BF change across a scale switch as fat gain/loss — compare BF only within the same scale. Weight is comparable across scales.":""}
 ${bs.length>=2&&bs[0].waist&&bs[bs.length-1].waist?`Waist trend: ${((bs[0].waist-bs[bs.length-1].waist)>0?"+":"")+(bs[0].waist-bs[bs.length-1].waist).toFixed(1)}" over ${bs.length} entries`:""}
 ${bs.length>=2&&bs[0].weight&&bs[bs.length-1].weight?`Weight trend: ${((bs[0].weight-bs[bs.length-1].weight)>0?"+":"")+(bs[0].weight-bs[bs.length-1].weight).toFixed(1)}lbs over ${bs.length} entries`:""}
+${wdCoachBlock(windowDays)}
 ${bs.length>=2&&bs[0].r_arm&&bs[bs.length-1].r_arm?`Arm trend: ${((bs[0].r_arm-bs[bs.length-1].r_arm)>0?"+":"")+(bs[0].r_arm-bs[bs.length-1].r_arm).toFixed(1)}" over ${bs.length} entries`:""}
 
 TRAINING: ${sessionCount}/${expectedSessions} expected sessions completed
@@ -3184,6 +3187,7 @@ function renderMealBuilder() {
 // Settings — persisted to localStorage
 var APP_SETTINGS = {
   restTimerEnabled: true,
+  coachWithings: false,
   onboardingComplete: false,
 };
 function loadSettings() {
@@ -3528,6 +3532,7 @@ function renderSettings() {
       <button id="switch-profile-btn" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--rs);padding:8px 12px;font-size:12px;font-weight:700;color:var(--muted);cursor:pointer;font-family:var(--font-b)">Switch</button>
     </div>
 
+    ${wdSettingsHTML()}
     <div style="height:20px"></div>
     <div style="font-size:11px;color:var(--muted);text-align:center">More settings coming soon</div>
   </div></div>`;
@@ -3644,6 +3649,7 @@ function buildStatEntryHTML(s, isExpanded, hasPhoto, isUploading) {
             <div style="font-weight:700;font-size:16px">${val}<span style="font-size:11px;color:var(--muted)">${unit}</span></div>
           </div>`).join("")}
       </div>
+      ${wdStatExtrasHTML(s)}
       ${s.seg?`<div style="margin-bottom:14px"><div style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Segmental (BodyFit)</div>
         <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:4px 12px;font-size:12px;background:var(--bg3);border-radius:var(--rs);padding:10px">
           <div></div><div style="color:var(--muted);font-weight:700">Muscle lbs</div><div style="color:var(--muted);font-weight:700">Fat lbs</div>
@@ -3777,6 +3783,7 @@ function renderBody() {
   return `
   <div class="ph"><div class="pt">BODY STATS</div><div class="ps">Track weight, body fat & measurements</div></div>
   <div style="padding:12px 16px 0"><button class="btn bp bfull" data-action="open-body">+ Log Today's Stats</button></div>
+  ${wdBarHTML()}
 
   ${hasWeightData?`
   <div class="card" style="margin-top:12px">
@@ -3815,6 +3822,7 @@ function renderBody() {
   </div>`:""}
 
   ${glCardHTML()}
+  ${wdWatchCardHTML()}
 
   <div class="card"><div class="ct">History</div>
     ${ST.bodyStats.length===0?'<div class="empty"><div class="empty-icon">📊</div><div>No stats yet.</div></div>':
@@ -4416,6 +4424,304 @@ function renderChartGlucose(){
   });
 }
 
+// ══════════════════════════════════════════════════
+// WITHINGS — scale + ScanWatch sync (through the Cloudflare worker)
+// Synced body entries are tagged origin:"withings" so they can be kept out of the AI Coach
+// unless the "Send Withings data to AI Coach" setting is on.
+// ══════════════════════════════════════════════════
+var WORKER_URL = "https://fitness-proxy.leonsilvadiego.workers.dev";
+var WD_LB = 2.20462;
+var WD_SEG_LABEL = {173:"Fat-free", 174:"Fat", 175:"Muscle"};
+
+function wdToken(){ return S.get("wd_token", null); }
+function wdConnected(){ return !!wdToken(); }
+function wdVal(m){ return m.value * Math.pow(10, m.unit); }
+function wdRound(x, d){ var f = Math.pow(10, d==null?1:d); return Math.round(x*f)/f; }
+function wdLocalDate(sec, tz){
+  try { return new Date(sec*1000).toLocaleDateString("en-CA", {timeZone: tz || undefined}); }
+  catch(e){ return new Date(sec*1000).toLocaleDateString("en-CA"); }
+}
+function wdAgo(ms){
+  var m = Math.round((Date.now()-ms)/60000);
+  if(m < 1) return "just now";
+  if(m < 60) return m + " min ago";
+  var h = Math.round(m/60);
+  if(h < 48) return h + " h ago";
+  return Math.round(h/24) + " days ago";
+}
+
+// After the Withings login the worker sends the browser back here with #wd=connected&t=<token>&p=<profile>
+function wdCaptureHash(){
+  try{
+    var h = (location.hash || "").replace(/^#/, "");
+    if(h.indexOf("wd=connected") < 0) return;
+    var p = new URLSearchParams(h), t = p.get("t"), prof = p.get("p");
+    history.replaceState(null, "", location.pathname + location.search);
+    if(!t) return;
+    if(prof && ACTIVE_PROFILE && prof !== ACTIVE_PROFILE){
+      alert("Withings was connected for '" + prof + "' but you're signed in as '" + ACTIVE_PROFILE + "'. Switch profile and connect again.");
+      return;
+    }
+    S.set("wd_token", t);
+    S.set("wd_since", 0);
+    sbUpsert("user_settings", {key:"wd", value:{t:t}, updated_at:clientTs()});
+    ST.wdMsg = "Connected. Tap Sync to pull your data.";
+  }catch(e){}
+}
+
+// Which scale took the reading. Only the BodyFit reports visceral fat / segmental data; the Body+ is model 5.
+function wdSourceOf(byType, segs, g){
+  if(byType[170] || segs.length) return "bodyfit";
+  if(g.model_id === 5 || g.model === 5) return "body_plus";
+  return g.model_id ? "bodyfit" : "body_plus";
+}
+
+function wdGroupsToStats(groups){
+  var best = {}, models = S.get("wd_models", {});
+  (groups || []).forEach(function(g){
+    var ms = g.measures || [], byType = {}, segs = [];
+    ms.forEach(function(m){
+      if(m.type===173 || m.type===174 || m.type===175) segs.push(m);
+      else if(!(m.type in byType)) byType[m.type] = m;
+    });
+    if(!(byType[1] || byType[6] || byType[76] || byType[5] || segs.length)) return;   // not a body-composition reading
+    var src = wdSourceOf(byType, segs, g), date = wdLocalDate(g.date, g.timezone), key = date + "|" + src;
+    var mk = String(g.model_id || g.model || "unknown"); models[mk] = (models[mk]||0) + 1;
+    if(best[key] && best[key].g.date <= g.date) return;     // keep the first weigh-in of the day per scale
+    best[key] = {g:g, byType:byType, segs:segs, src:src, date:date};
+  });
+  S.set("wd_models", models);
+  return Object.keys(best).map(function(k){
+    var b = best[k], bt = b.byType;
+    var lb = function(t, d){ return bt[t] ? wdRound(wdVal(bt[t]) * WD_LB, d==null?1:d) : null; };
+    var extra = {grpid:b.g.grpid, ts:b.g.date, model_id:b.g.model_id || null};
+    var ff = lb(5), fm = lb(8), hy = lb(77), bo = lb(88), ec = lb(168), ic = lb(169);
+    if(ff) extra.fat_free_lbs = ff;
+    if(fm) extra.fat_mass_lbs = fm;
+    if(hy) extra.hydration_lbs = hy;
+    if(bo) extra.bone_lbs = bo;
+    if(ec) extra.ecw_lbs = ec;
+    if(ic) extra.icw_lbs = ic;
+    if(bt[226]) extra.bmr = Math.round(wdVal(bt[226]));
+    if(bt[227]) extra.metabolic_age = Math.round(wdVal(bt[227]));
+    if(b.segs.length) extra.seg_raw = b.segs.map(function(m){
+      var o = {t:m.type, lbs:wdRound(wdVal(m) * WD_LB, 2)};
+      ["position","fm","algo"].forEach(function(f){ if(m[f] !== undefined) o[f] = m[f]; });
+      return o;
+    });
+    return {
+      id:"wd_" + b.g.grpid, date:b.date, weight:lb(1), bf:bt[6] ? wdRound(wdVal(bt[6]), 1) : null,
+      muscle_mass:lb(76), visceral_fat:bt[170] ? wdRound(wdVal(bt[170]), 1) : null,
+      source:b.src, origin:"withings", extra:extra, notes:"", photo_path:null, seg:null
+    };
+  });
+}
+
+function wdMergeStats(list){
+  var n = 0;
+  list.forEach(function(s){
+    var older = ST.bodyStats.find(function(x){ return x.origin==="withings" && x.date===s.date && statSource(x)===s.source && x.id!==s.id; });
+    if(older && older.extra && older.extra.ts && older.extra.ts <= s.extra.ts) return;   // keep the earlier weigh-in
+    var old = ST.bodyStats.filter(function(x){ return x.id===s.id || (x.origin==="withings" && x.date===s.date && statSource(x)===s.source); });
+    if(old.length){   // keep what you added by hand (tape measurements, notes, photos)
+      ["waist","hips","chest","r_arm","l_arm","r_thigh","l_thigh","notes","photo_path","sleep"].forEach(function(k){ if(old[0][k]) s[k] = old[0][k]; });
+    }
+    ST.bodyStats = ST.bodyStats.filter(function(x){ return old.indexOf(x) < 0; });
+    ST.bodyStats.unshift(s);
+    saveBodyStat(s);
+    n++;
+  });
+  return n;
+}
+
+// ScanWatch: one record per day from activity + sleep + SpO2 spot readings
+function wdBuildWatch(j){
+  var days = {};
+  var d = function(date){ return days[date] || (days[date] = {date:date}); };
+  var bestAct = {};
+  (j.activity || []).forEach(function(a){
+    if(!a.date) return;
+    if(!bestAct[a.date] || (a.steps||0) > (bestAct[a.date].steps||0)) bestAct[a.date] = a;   // if two sources report a day, take the fuller one
+  });
+  Object.keys(bestAct).forEach(function(date){
+    var a = bestAct[date], o = d(date);
+    o.steps = a.steps; o.distance_m = a.distance; o.calories = a.calories; o.total_calories = a.totalcalories;
+    o.active_s = a.active; o.hr_avg = a.hr_average; o.hr_min = a.hr_min; o.hr_max = a.hr_max;
+  });
+  (j.sleep || []).forEach(function(s){
+    if(!s.date) return;
+    var o = d(s.date), x = s.data || {};
+    o.sleep_total_s = (o.sleep_total_s||0) + (x.total_sleep_time||0);
+    o.sleep_deep_s  = (o.sleep_deep_s||0)  + (x.deepsleepduration||0);
+    o.sleep_light_s = (o.sleep_light_s||0) + (x.lightsleepduration||0);
+    o.sleep_rem_s   = (o.sleep_rem_s||0)   + (x.remsleepduration||0);
+    if(x.sleep_score != null) o.sleep_score = x.sleep_score;
+  });
+  var spo = {};
+  (j.spo2 || []).forEach(function(g){
+    (g.measures || []).forEach(function(m){
+      if(m.type !== 54) return;
+      var date = wdLocalDate(g.date, g.timezone), v = wdVal(m);
+      var e = spo[date] || (spo[date] = {sum:0, n:0, min:v});
+      e.sum += v; e.n++; if(v < e.min) e.min = v;
+    });
+  });
+  Object.keys(spo).forEach(function(date){ var o = d(date); o.spo2_avg = wdRound(spo[date].sum / spo[date].n, 1); o.spo2_min = wdRound(spo[date].min, 1); });
+  return Object.keys(days).map(function(k){ return days[k]; });
+}
+
+function wdMergeWatch(list){
+  var m = {};
+  S.get("watch", []).forEach(function(x){ m[x.date] = x; });
+  list.forEach(function(x){ m[x.date] = Object.assign({}, m[x.date] || {}, x); });
+  var arr = Object.keys(m).sort().map(function(k){ return m[k]; }).slice(-400);
+  S.set("watch", arr);
+  if(list.length){
+    sbUpsert("watch_daily", list.map(function(x){
+      return {id:x.date, date:x.date, steps:x.steps||null, distance_m:x.distance_m||null, calories:x.calories||null, hr_avg:x.hr_avg||null, hr_min:x.hr_min||null, hr_max:x.hr_max||null,
+        sleep_total_s:x.sleep_total_s||null, sleep_deep_s:x.sleep_deep_s||null, sleep_light_s:x.sleep_light_s||null, sleep_rem_s:x.sleep_rem_s||null,
+        sleep_score:x.sleep_score||null, spo2_avg:x.spo2_avg||null, spo2_min:x.spo2_min||null, updated_at:clientTs()};
+    }));
+  }
+}
+
+function wdPull(){
+  if(ST.wdPulled) return; ST.wdPulled = true;
+  sbSelect("watch_daily", "date").then(function(rows){
+    if(!rows || !rows.length) return;
+    var m = {}; S.get("watch", []).forEach(function(x){ m[x.date] = x; });
+    rows.forEach(function(r){
+      var d = {date:r.date, steps:r.steps, distance_m:r.distance_m, calories:r.calories, hr_avg:r.hr_avg, hr_min:r.hr_min, hr_max:r.hr_max,
+        sleep_total_s:r.sleep_total_s, sleep_deep_s:r.sleep_deep_s, sleep_light_s:r.sleep_light_s, sleep_rem_s:r.sleep_rem_s, sleep_score:r.sleep_score, spo2_avg:r.spo2_avg, spo2_min:r.spo2_min};
+      m[r.date] = Object.assign({}, d, m[r.date] || {});    // local values win
+    });
+    S.set("watch", Object.keys(m).sort().map(function(k){ return m[k]; }).slice(-400));
+    if(ST.tab === "body") (typeof renderKeepScroll==="function" ? renderKeepScroll : render)();
+  }).catch(function(){});
+}
+
+function wdRefresh(){ (typeof renderKeepScroll==="function" ? renderKeepScroll : render)(); }
+
+async function wdSync(){
+  if(ST.wdBusy) return;
+  ST.wdBusy = true; ST.wdMsg = "Syncing…"; wdRefresh();
+  try{
+    var r = await fetch(WORKER_URL + "/withings/sync", {
+      method:"POST",
+      headers:{"Content-Type":"application/json", "X-Sync-Token": wdToken() || ""},
+      body: JSON.stringify({profile: ACTIVE_PROFILE || "diego", since: S.get("wd_since", 0) || null})
+    });
+    var j = await r.json();
+    if(r.status === 401 || j.error === "not_connected" || j.error === "reauth"){
+      S.set("wd_token", null);
+      ST.wdMsg = "Withings needs to be reconnected. Tap Connect Withings.";
+    } else if(j.status === "cooldown"){
+      ST.wdMsg = "Synced recently. Try again in " + Math.ceil(j.retry_in_s/60) + " min.";
+    } else if(j.error){
+      ST.wdMsg = "Sync failed: " + j.error;
+    } else {
+      var bodyN = wdMergeStats(wdGroupsToStats(j.measures));
+      var watch = wdBuildWatch(j);
+      wdMergeWatch(watch);
+      var measErr = (j.errors || []).some(function(e){ return e.indexOf("measures") === 0; });
+      if(j.updatetime && !measErr) S.set("wd_since", j.updatetime);
+      S.set("wd_last_sync", Date.now());
+      ST.wdMsg = "Synced: " + bodyN + " body reading" + (bodyN===1?"":"s") + ", " + watch.length + " day" + (watch.length===1?"":"s") + " of watch data."
+        + ((j.errors && j.errors.length) ? " Issues: " + j.errors.join("; ") : "");
+    }
+  }catch(e){
+    ST.wdMsg = "Couldn't reach the sync service: " + e.message;
+  }
+  ST.wdBusy = false;
+  wdRefresh();
+}
+
+async function wdDisconnect(){
+  try{
+    await fetch(WORKER_URL + "/withings/disconnect", {method:"POST", headers:{"Content-Type":"application/json", "X-Sync-Token": wdToken() || ""}, body: JSON.stringify({profile: ACTIVE_PROFILE || "diego"})});
+  }catch(e){}
+  S.set("wd_token", null);
+  sbUpsert("user_settings", {key:"wd", value:{t:null}, updated_at:clientTs()});
+  ST.wdMsg = "Disconnected from Withings.";
+}
+
+function wdBarHTML(){
+  if(!wdConnected()){
+    return `<div style="padding:10px 16px 0"><button class="btn bs bfull" data-action="wd-connect">⌚ Connect Withings</button>${ST.wdMsg?`<div style="font-size:11px;color:var(--muted);margin-top:6px">${ST.wdMsg}</div>`:""}</div>`;
+  }
+  var last = S.get("wd_last_sync", 0);
+  return `<div style="padding:10px 16px 0"><button class="btn bs bfull" data-action="wd-sync"${ST.wdBusy?" disabled":""}>${ST.wdBusy?"Syncing…":"↻ Sync Withings"}</button>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">${ST.wdMsg || (last ? "Last sync " + wdAgo(last) : "Not synced yet")}</div></div>`;
+}
+
+function wdWatchCardHTML(){
+  var all = S.get("watch", []);
+  if(!all.length) return "";
+  var rows = all.slice(-7).reverse();
+  var hm = function(s){ return s ? Math.floor(s/3600) + "h " + String(Math.round((s%3600)/60)).padStart(2,"0") + "m" : "—"; };
+  var avg = function(key){ var v = rows.map(function(r){return r[key];}).filter(function(x){return x;}); return v.length ? Math.round(v.reduce(function(a,b){return a+b;},0)/v.length) : null; };
+  var aSteps = avg("steps"), aSleep = avg("sleep_total_s");
+  return `<div class="card">
+    <div class="ct">⌚ ScanWatch · last 7 days</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+      <div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted)">Avg steps</div><div style="font-weight:700;font-size:16px">${aSteps ? aSteps.toLocaleString() : "—"}</div></div>
+      <div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted)">Avg sleep</div><div style="font-weight:700;font-size:16px">${hm(aSleep)}</div></div>
+    </div>
+    <div style="display:grid;grid-template-columns:auto 1fr 1fr 1fr 1fr;gap:6px 10px;font-size:12px;align-items:center">
+      <div style="color:var(--muted);font-weight:700">Day</div><div style="color:var(--muted);font-weight:700">Steps</div><div style="color:var(--muted);font-weight:700">Sleep</div><div style="color:var(--muted);font-weight:700">HR avg</div><div style="color:var(--muted);font-weight:700">SpO₂</div>
+      ${rows.map(function(r){ return `<div>${fmtDate(r.date).replace(/, \d{4}$/,"")}</div><div>${r.steps ? r.steps.toLocaleString() : "—"}</div><div>${hm(r.sleep_total_s)}${r.sleep_score?` <span style="color:var(--muted)">(${r.sleep_score})</span>`:""}</div><div>${r.hr_avg || "—"}</div><div>${r.spo2_avg ? r.spo2_avg + "%" : "—"}</div>`; }).join("")}
+    </div>
+  </div>`;
+}
+
+// Extra synced fields + raw segmental readings for an expanded History entry
+function wdStatExtrasHTML(s){
+  var x = s.extra; if(!x) return "";
+  var tiles = [["Fat-free",x.fat_free_lbs,"lbs"],["Fat mass",x.fat_mass_lbs,"lbs"],["Water",x.hydration_lbs,"lbs"],["Bone",x.bone_lbs,"lbs"],["BMR",x.bmr,""],["Metabolic age",x.metabolic_age,""]].filter(function(t){return t[1];});
+  var html = "";
+  if(tiles.length) html += `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">${tiles.map(function(t){return `<div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted);margin-bottom:2px">${t[0]}</div><div style="font-weight:700;font-size:15px">${t[1]}<span style="font-size:11px;color:var(--muted)">${t[2]}</span></div></div>`;}).join("")}</div>`;
+  if(x.seg_raw && x.seg_raw.length && !s.seg){
+    html += `<div style="margin-bottom:14px"><div style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Segmental (BodyFit, as reported)</div>
+      <div style="font-size:12px;background:var(--bg3);border-radius:var(--rs);padding:10px;line-height:1.7">${x.seg_raw.map(function(m){
+        return (WD_SEG_LABEL[m.t]||("type "+m.t)) + (m.position!=null?" · zone "+m.position:"") + (m.fm!=null?" · fm "+m.fm:"") + ": <b>" + m.lbs + " lbs</b>";
+      }).join("<br>")}</div></div>`;
+  }
+  return html;
+}
+
+// What the AI Coach is allowed to see
+function wdCoachOK(s){ return s.origin !== "withings" || !!APP_SETTINGS.coachWithings; }
+function wdCoachBlock(days){
+  if(!APP_SETTINGS.coachWithings) return "";
+  var cut = Date.now() - days*86400000;
+  var rows = S.get("watch", []).filter(function(d){ return new Date(d.date+"T12:00:00").getTime() >= cut; });
+  if(!rows.length) return "";
+  var hm = function(s){ return s ? (s/3600).toFixed(1) + "h" : "—"; };
+  return "WATCH DATA (Withings ScanWatch, newest first):\n" + rows.slice().reverse().map(function(d){
+    return d.date + ": steps " + (d.steps||"—") + " / sleep " + hm(d.sleep_total_s) + (d.sleep_score?" (score "+d.sleep_score+")":"") + " / HR avg " + (d.hr_avg||"—") + " min " + (d.hr_min||"—") + " / SpO2 " + (d.spo2_avg?d.spo2_avg+"%":"—");
+  }).join("\n");
+}
+
+function wdSettingsHTML(){
+  var on = !!APP_SETTINGS.coachWithings;
+  return `<div style="height:20px"></div>
+    <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:10px">⌚ Withings</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--border)">
+      <div><div style="font-weight:600;font-size:14px">${wdConnected() ? "Connected" : "Not connected"}</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:2px">Body+, BodyFit and ScanWatch 2 data</div></div>
+      ${wdConnected()
+        ? `<button id="wd-disconnect-btn" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--rs);padding:8px 12px;font-size:12px;font-weight:700;color:var(--muted);cursor:pointer">Disconnect</button>`
+        : `<button data-action="wd-connect" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--rs);padding:8px 12px;font-size:12px;font-weight:700;color:var(--accent);cursor:pointer">Connect</button>`}
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--border);gap:12px">
+      <div><div style="font-weight:600;font-size:14px">Send Withings data to AI Coach</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:2px;line-height:1.5">Off by default. Withings' API terms (article 11.2) don't allow feeding API data to an AI model without their written permission. Turn on at your own risk.</div></div>
+      <div id="toggle-coachWithings" style="flex-shrink:0;width:44px;height:26px;border-radius:99px;background:${on?"var(--accent)":"var(--border)"};cursor:pointer;position:relative;transition:background .2s">
+        <div style="position:absolute;top:3px;left:${on?"21px":"3px"};width:20px;height:20px;border-radius:50%;background:white;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.3)"></div>
+      </div>
+    </div>`;
+}
+
 function renderCharts() {
   renderChartWB();
   renderChartMeas();
@@ -4980,6 +5286,19 @@ function attachAll() {
 
   // BODY MODAL
   $("[data-action='open-body']")?.addEventListener("click",()=>{ST.showBodyModal=true;ST.editingStat=null;render();});
+  $$("[data-action='wd-connect']").forEach(function(el){ el.addEventListener("click",function(e){ e.stopPropagation(); location.href = WORKER_URL + "/withings/login?p=" + encodeURIComponent(ACTIVE_PROFILE || "diego"); }); });
+  $$("[data-action='wd-sync']").forEach(function(el){ el.addEventListener("click",function(e){ e.stopPropagation(); wdSync(); }); });
+  document.getElementById("wd-disconnect-btn")?.addEventListener("click",function(e){
+    e.stopPropagation();
+    if(confirm("Disconnect Withings? Data already synced stays in the app.")) wdDisconnect().then(function(){ render(); });
+  });
+  document.getElementById("toggle-coachWithings")?.addEventListener("click",function(e){
+    e.stopPropagation();
+    APP_SETTINGS.coachWithings = !APP_SETTINGS.coachWithings;
+    saveSettings();
+    var el = document.getElementById("toggle-coachWithings");
+    if(el){ el.style.background = APP_SETTINGS.coachWithings ? "var(--accent)" : "var(--border)"; var k = el.querySelector("div"); if(k) k.style.left = APP_SETTINGS.coachWithings ? "21px" : "3px"; }
+  });
   $("[data-action='close-body']")?.addEventListener("click",()=>{ST.showBodyModal=false;ST.editingStat=null;render();});
   $("[data-action='save-body']")?.addEventListener("click",()=>{
     var editing = ST.editingStat;
@@ -5009,7 +5328,9 @@ function attachAll() {
         return any ? {m:m,f:f} : null;
       })(),
       // Preserve existing photos — never overwrite with null on edit
-      photo_path: editing ? editing.photo_path||null : null
+      photo_path: editing ? editing.photo_path||null : null,
+      origin: editing ? editing.origin||null : null,
+      extra:  editing ? editing.extra||null : null
     };
     if(editing) {
       var idx = ST.bodyStats.findIndex(function(s){return s.id===editing.id;});
@@ -5885,6 +6206,7 @@ function finishBootAndRender(customPlanLoaded) {
 }
 
 function boot() {
+  try{ wdCaptureHash(); }catch(e){}
   loadTargets();
   loadSettings();
   loadWorkoutProgress();
@@ -5919,7 +6241,7 @@ function boot() {
 
     if(wl !== null) {
       ST.workoutLogs   = wl.map(function(r)  { return {id:r.id, dayId:r.day_id, date:r.date, duration:r.duration, exercises:r.exercises||[]}; });
-      ST.bodyStats     = bs.map(function(r)  { return {id:r.id, date:r.date, weight:r.weight, bf:r.bf, waist:r.waist, chest:r.chest, hips:r.hips, r_arm:r.r_arm, l_arm:r.l_arm, r_thigh:r.r_thigh, l_thigh:r.l_thigh, sleep:r.sleep, notes:r.notes, photo_path:r.photo_path||null, source:r.source||null, visceral_fat:r.visceral_fat||null, muscle_mass:r.muscle_mass||null, seg:r.seg||null}; });
+      ST.bodyStats     = bs.map(function(r)  { return {id:r.id, date:r.date, weight:r.weight, bf:r.bf, waist:r.waist, chest:r.chest, hips:r.hips, r_arm:r.r_arm, l_arm:r.l_arm, r_thigh:r.r_thigh, l_thigh:r.l_thigh, sleep:r.sleep, notes:r.notes, photo_path:r.photo_path||null, source:r.source||null, visceral_fat:r.visceral_fat||null, muscle_mass:r.muscle_mass||null, seg:r.seg||null, origin:r.origin||null, extra:r.extra||null}; });
       // Keep source/BodyFit fields saved on this device if Supabase doesn't have the columns yet
       (function(){ var lb={}; (S.get("bs",[])||[]).forEach(function(x){lb[x.id]=x;}); ST.bodyStats.forEach(function(st){ var l=lb[st.id]; if(!l) return; BODY_EXTRA_KEYS.forEach(function(k){ if((st[k]===null||st[k]===undefined) && l[k]) st[k]=l[k]; }); }); })();
       ST.nutritionLogs = nl.map(function(r)  { return {id:r.id, date:r.date, type:r.type, name:r.name, grams:r.grams, cal:r.cal, p:r.p, c:r.c, f:r.f, liters:r.liters}; });
@@ -5941,6 +6263,7 @@ function boot() {
       // Load user settings (targets + app settings + custom plan)
       (us||[]).forEach(function(r){
         if(r.key==="targets" && r.value) { Object.assign(TARGETS, r.value); S.set("targets", TARGETS); }
+        if(r.key==="wd" && r.value && r.value.t && !S.get("wd_token", null)) S.set("wd_token", r.value.t);
         if(r.key==="app_settings" && r.value) { Object.assign(APP_SETTINGS, r.value); S.set("app_settings", APP_SETTINGS); }
         if(r.key==="custom_plan" && r.value && r.value.plan && r.value.dayOrder) {
           PLAN = r.value.plan;
@@ -5957,7 +6280,7 @@ function boot() {
       S.set("cf",  ST.customFoods);
       S.set("dl",  ST.dailyLogs);
       ST.online = true;
-      setTimeout(function(){ try{ glPull(); }catch(e){} }, 1500);
+      setTimeout(function(){ try{ glPull(); }catch(e){} try{ wdPull(); }catch(e){} }, 1500);
     } else {
       loadFromCache();
     }
