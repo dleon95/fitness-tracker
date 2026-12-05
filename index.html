@@ -3938,11 +3938,11 @@ function renderCoach() {
               <div style="font-weight:700;font-size:13px">${label}</div>
             </div>
             ${r.notes?`<div style="font-size:11px;color:var(--purple);margin-top:3px;font-style:italic">"${r.notes.slice(0,70)}${r.notes.length>70?"…":""}"</div>`:""}
-            ${!isOpen?`<div style="font-size:11px;color:var(--muted);margin-top:3px">${r.report.replace(/[#*✅⚠️🍽️🏋️😴🎯]/g,"").slice(0,80).trim()}…</div>`:""}
+            ${!isOpen?`<div style="font-size:11px;color:var(--muted);margin-top:3px">${(r.report||"").trim()?(r.report||"").replace(/[#*✅⚠️🍽️🏋️😴🎯]/g,"").slice(0,80).trim()+"…":"(empty report)"}</div>`:""}
           </div>
           <div style="color:var(--muted);font-size:18px;transition:transform .2s;flex-shrink:0;margin-left:8px${isOpen?";transform:rotate(180deg)":""}">⌄</div>
         </div>
-        ${isOpen?`<div class="ai-report" style="margin:0 14px 14px;border-radius:var(--rs)">${fmtReport(r.report)}</div>`:""}
+        ${isOpen?`<div class="ai-report" style="margin:0 14px 10px;border-radius:var(--rs)">${fmtReport(r.report||"")}</div><div style="margin:0 14px 14px"><button class="btn bg" style="font-size:12px;padding:8px 14px" data-del-report="${r.id}">🗑 Delete this report</button></div>`:""}
       </div>`;
     }).join("")}
   </div>` : ""}
@@ -5284,6 +5284,15 @@ function attachAll() {
     var id=el.dataset.dismissSuggestion;
     var s=ST.aiSuggestions.find(function(x){return x.id===id;});
     if(s) { s.dismissed=true; S.set("ai_suggestions", ST.aiSuggestions); render(); }
+  }));
+  $$("[data-del-report]").forEach(el=>el.addEventListener("click",(e)=>{
+    e.stopPropagation();
+    if(!confirm("Delete this report? This can't be undone.")) return;
+    var id=el.dataset.delReport;
+    ST.aiReports=ST.aiReports.filter(function(r){return r.id!==id;});
+    ST.aiExpandedReport=null;
+    save(); sbDelete("ai_reports", id);
+    (typeof renderKeepScroll==="function"?renderKeepScroll:render)();
   }));
   $$("[data-exp-report]").forEach(el=>el.addEventListener("click",()=>{
     var pg=document.getElementById("pg"); var sy=pg?pg.scrollTop:0;
