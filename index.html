@@ -375,6 +375,12 @@ function setPhotos(stat, photos) {
 // ══════════════════════════════════════════════════
 // Claude model used for every AI call. Change it here when a model is retired.
 const AI_MODEL = "claude-sonnet-5-5";
+// The model may return a "thinking" block before the answer, so join all "text" blocks instead of reading content[0].
+function aiText(json){
+  return (json && Array.isArray(json.content))
+    ? json.content.filter(function(b){ return b && b.type==="text" && b.text; }).map(function(b){ return b.text; }).join("")
+    : "";
+}
 
 const S = {
   _prefix() { return "dft_" + (ACTIVE_PROFILE||"diego") + "_"; },
@@ -877,7 +883,7 @@ Use realistic restaurant portion sizes. Respond with ONLY the JSON, no other tex
     var rawText = await resp.text();
     if(!resp.ok) throw new Error("Worker error " + resp.status);
     var json = JSON.parse(rawText);
-    var text = (json.content && json.content[0] && json.content[0].text) || "";
+    var text = aiText(json);
     var match = text.match(/\{[\s\S]*\}/);
     if(match) {
       var food = JSON.parse(match[0]);
@@ -979,7 +985,7 @@ Respond with ONLY the JSON, no other text.`
     var rawText = await resp.text();
     if(!resp.ok) throw new Error("Worker error " + resp.status);
     var json = JSON.parse(rawText);
-    var text = (json.content && json.content[0] && json.content[0].text) || "";
+    var text = aiText(json);
     var match = text.match(/\{[\s\S]*\}/);
     if(match) {
       var food = JSON.parse(match[0]);
@@ -1587,8 +1593,9 @@ Only suggest changes with clear data evidence. For exercise swaps use exact exer
       body: JSON.stringify({model:AI_MODEL, max_tokens:12000, messages:[{role:"user",content:prompt}]})
     });
     const json = await resp.json();
-    if(json.error || !json.content?.[0]?.text) throw new Error((json.error && json.error.message) || "Empty response from AI");
-    const text = json.content[0].text;
+    if(json.error) throw new Error(json.error.message || "AI error");
+    const text = aiText(json);
+    if(!text) throw new Error("Empty response from AI");
     let reportText = text, suggestions = [];
     try {
       // Try to extract JSON object
@@ -3401,7 +3408,7 @@ Rules:
     });
     const json = await resp.json();
     if(json.error) throw new Error(json.error.message || "AI error");
-    const text = json.content?.[0]?.text || "";
+    const text = aiText(json);
     const match = text.match(/\{[\s\S]*\}/);
     if(!match) throw new Error("Could not parse AI response");
     const parsed = JSON.parse(match[0]);
@@ -4873,7 +4880,7 @@ function attachAll() {
 {"name":"exact exercise name","muscle":"primary muscle group","type":"compound|isolation|bodyweight|cardio","sets":3,"reps":"8-12","rest":"90s","steps":["step 1","step 2"],"proTip":"one tip"}`}]})
         });
         var json = JSON.parse(await resp.text());
-        var text = (json.content&&json.content[0]&&json.content[0].text)||"";
+        var text = aiText(json);
         var match = text.match(/\{[\s\S]*\}/);
         if(match) {
           var ex = JSON.parse(match[0]);
@@ -5680,7 +5687,7 @@ function attachFoodModalInner() {
               content:`Nutrition for "${query}" per 100g. Respond ONLY with JSON: {"name":"${query}","cal":0,"p":0,"c":0,"f":0}`}]})
           });
           var json = JSON.parse(await resp.text());
-          var text = (json.content&&json.content[0]&&json.content[0].text)||"";
+          var text = aiText(json);
           var match = text.match(/\{[\s\S]*\}/);
           if(match) {
             var f = JSON.parse(match[0]);
