@@ -695,6 +695,17 @@ function saveWorkoutLog(log) {
   save();
   sbUpsert("workout_logs", { id:log.id, day_id:log.dayId, date:log.date, duration:log.duration, exercises:log.exercises, created_at:clientTs() });
 }
+// ── Scale source helpers (Body+ vs BodyFit vs manual) ──
+var SCALE_SOURCES = {
+  body_plus:{label:"Body+",  color:"#ef4444"},
+  bodyfit:  {label:"BodyFit",color:"#f59e0b"},
+  manual:   {label:"Manual", color:"#9090aa"}
+};
+var SEG_ZONES = [["ra","R Arm"],["la","L Arm"],["rl","R Leg"],["ll","L Leg"],["tr","Trunk"]];
+// Entries saved before source tagging existed all came from the Body+ scale
+function statSource(s){ return (s && s.source && SCALE_SOURCES[s.source]) ? s.source : "body_plus"; }
+var BODY_EXTRA_KEYS = ["source","visceral_fat","muscle_mass","seg"];
+
 function saveBodyStat(stat) {
   save();
   var payload = {
@@ -714,8 +725,30 @@ function saveBodyStat(stat) {
     photo_path:stat.photo_path||null,
     created_at:clientTs()
   };
-  sbUpsert("body_stats", payload).then(function(ok){
-    if(!ok) console.warn("saveBodyStat failed for id:", stat.id, "photo_path:", stat.photo_path);
+  var extra = {
+    source:       stat.source||null,
+    visceral_fat: stat.visceral_fat||null,
+    muscle_mass:  stat.muscle_mass||null,
+    seg:          stat.seg||null
+  };
+  var hasExtra = !!(extra.source||extra.visceral_fat||extra.muscle_mass||extra.seg);
+  // If the body_source_migration.sql columns don't exist yet, Supabase rejects the row.
+  // Try the full row first; on failure retry core fields so a save is never lost.
+  var tryFull = hasExtra && ST.bodyExtraCols !== false;
+  sbUpsert("body_stats", tryFull ? Object.assign({}, payload, extra) : payload).then(function(ok){
+    if(ok) return;
+    if(tryFull){
+      sbUpsert("body_stats", payload).then(function(ok2){
+        if(ok2){
+          ST.bodyExtraCols = false;
+          console.warn("body_stats saved WITHOUT source/BodyFit fields — run body_source_migration.sql in Supabase. Fields are kept on this device only.");
+        } else {
+          console.warn("saveBodyStat failed for id:", stat.id);
+        }
+      });
+    } else {
+      console.warn("saveBodyStat failed for id:", stat.id, "photo_path:", stat.photo_path);
+    }
   });
 }
 function saveNutritionLog(entry) {
@@ -1477,7 +1510,8 @@ PROFILE: 30M, 5'10", start 170lbs/19%BF. Goal: body recomp (lose belly fat, buil
 CURRENT TARGETS: ${TARGETS.cal} kcal, ${TARGETS.p}g protein, ${TARGETS.c}g carbs, ${TARGETS.f}g fat
 
 BODY STATS (newest first, all entries since last eval):
-${bs.map(s=>`${s.date}: ${s.weight||"—"}lbs / ${s.bf||"—"}% BF / waist ${s.waist||"—"}" / hips ${s.hips||"—"}" / chest ${s.chest||"—"}" / R arm ${s.r_arm||"—"}" / R thigh ${s.r_thigh||"—"}"`).join("\n")||"No body stats logged"}
+${bs.map(s=>`${s.date}: ${s.weight||"—"}lbs / ${s.bf||"—"}% BF${s.bf?" ["+SCALE_SOURCES[statSource(s)].label+"]":""}${s.visceral_fat?" / visceral "+s.visceral_fat:""}${s.muscle_mass?" / muscle "+s.muscle_mass+"lbs":""} / waist ${s.waist||"—"}" / hips ${s.hips||"—"}" / chest ${s.chest||"—"}" / R arm ${s.r_arm||"—"}" / R thigh ${s.r_thigh||"—"}"`).join("\n")||"No body stats logged"}
+${new Set(bs.filter(x=>x.bf).map(x=>statSource(x))).size>1?"NOTE: body fat % comes from different scales (tag in brackets). Bioimpedance scales disagree by a few points, so do NOT read a BF change across a scale switch as fat gain/loss — compare BF only within the same scale. Weight is comparable across scales.":""}
 ${bs.length>=2&&bs[0].waist&&bs[bs.length-1].waist?`Waist trend: ${((bs[0].waist-bs[bs.length-1].waist)>0?"+":"")+(bs[0].waist-bs[bs.length-1].waist).toFixed(1)}" over ${bs.length} entries`:""}
 ${bs.length>=2&&bs[0].weight&&bs[bs.length-1].weight?`Weight trend: ${((bs[0].weight-bs[bs.length-1].weight)>0?"+":"")+(bs[0].weight-bs[bs.length-1].weight).toFixed(1)}lbs over ${bs.length} entries`:""}
 ${bs.length>=2&&bs[0].r_arm&&bs[bs.length-1].r_arm?`Arm trend: ${((bs[0].r_arm-bs[bs.length-1].r_arm)>0?"+":"")+(bs[0].r_arm-bs[bs.length-1].r_arm).toFixed(1)}" over ${bs.length} entries`:""}
@@ -3579,7 +3613,7 @@ function buildStatEntryHTML(s, isExpanded, hasPhoto, isUploading) {
   return `
     <div data-exp-stat="${s.id}" style="display:flex;align-items:center;padding:12px 0;cursor:pointer;gap:10px">
       <div style="flex:1">
-        <div style="font-weight:600;font-size:14px">${fmtDate(s.date)}</div>
+        <div style="font-weight:600;font-size:14px">${fmtDate(s.date)} <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;margin-left:4px;color:${SCALE_SOURCES[statSource(s)].color};border:1px solid ${SCALE_SOURCES[statSource(s)].color}">${SCALE_SOURCES[statSource(s)].label}</span></div>
         <div style="font-size:12px;color:var(--muted);margin-top:2px">
           ${s.weight?s.weight+" lbs":""} ${s.bf?`· ${s.bf}% BF`:""} ${s.weight&&s.bf?`· ${getLean(s.weight,s.bf)} lbs lean`:""}
           ${s.waist?` · W:${s.waist}"`:""}${s.chest?` · Ch:${s.chest}"`:""}
@@ -3592,12 +3626,17 @@ function buildStatEntryHTML(s, isExpanded, hasPhoto, isUploading) {
     </div>
     ${isExpanded?`<div style="padding:0 0 16px">
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">
-        ${[["Weight",s.weight,"lbs"],["Body Fat",s.bf,"%"],["Lean Mass",s.weight&&s.bf?getLean(s.weight,s.bf):null,"lbs"],["Waist",s.waist,'"'],["Hips",s.hips,'"'],["Chest",s.chest,'"'],["R Arm",s.r_arm,'"'],["L Arm",s.l_arm,'"'],["R Thigh",s.r_thigh,'"'],["L Thigh",s.l_thigh,'"']].filter(([,v])=>v).map(([label,val,unit])=>`
+        ${[["Weight",s.weight,"lbs"],["Body Fat",s.bf,"%"],["Lean Mass",s.weight&&s.bf?getLean(s.weight,s.bf):null,"lbs"],["Muscle Mass",s.muscle_mass,"lbs"],["Visceral Fat",s.visceral_fat,""],["Waist",s.waist,'"'],["Hips",s.hips,'"'],["Chest",s.chest,'"'],["R Arm",s.r_arm,'"'],["L Arm",s.l_arm,'"'],["R Thigh",s.r_thigh,'"'],["L Thigh",s.l_thigh,'"']].filter(([,v])=>v).map(([label,val,unit])=>`
           <div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center">
             <div style="font-size:10px;color:var(--muted);margin-bottom:2px">${label}</div>
             <div style="font-weight:700;font-size:16px">${val}<span style="font-size:11px;color:var(--muted)">${unit}</span></div>
           </div>`).join("")}
       </div>
+      ${s.seg?`<div style="margin-bottom:14px"><div style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Segmental (BodyFit)</div>
+        <div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:4px 12px;font-size:12px;background:var(--bg3);border-radius:var(--rs);padding:10px">
+          <div></div><div style="color:var(--muted);font-weight:700">Muscle lbs</div><div style="color:var(--muted);font-weight:700">Fat lbs</div>
+          ${SEG_ZONES.map(function(z){ var m=s.seg.m&&s.seg.m[z[0]], f=s.seg.f&&s.seg.f[z[0]]; return (m||f)?`<div style="color:var(--muted)">${z[1]}</div><div>${m||"—"}</div><div>${f||"—"}</div>`:""; }).join("")}
+        </div></div>`:""}
       ${s.notes?`<div style="font-size:12px;color:var(--muted);font-style:italic;margin-bottom:12px;padding:8px;background:var(--bg3);border-radius:var(--rs)">"${s.notes}"</div>`:""}
       <div style="margin-bottom:12px">
         ${photos.length>0?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">${photos.map((p,i)=>`
@@ -3721,6 +3760,7 @@ function renderBody() {
   ];
   const hasAnyMeasurement = recentMeas.some(s=>measurements.some(m=>s[m.key]));
   const hasWeightData = recentWB.length >= 2;
+  const bfSources = Object.keys(SCALE_SOURCES).filter(k=>recentWB.some(s=>s.bf && statSource(s)===k));
 
   return `
   <div class="ph"><div class="pt">BODY STATS</div><div class="ps">Track weight, body fat & measurements</div></div>
@@ -3739,7 +3779,7 @@ function renderBody() {
     </div>
     <div style="display:flex;justify-content:center;gap:20px;margin-top:8px;font-size:11px">
       <span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:3px;background:#4f8ef7;display:inline-block;border-radius:2px"></span>Weight (lbs) ←</span>
-      <span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:3px;background:#ef4444;display:inline-block;border-radius:2px"></span>Body Fat % →</span>
+      ${bfSources.map(k=>`<span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:3px;background:${SCALE_SOURCES[k].color};display:inline-block;border-radius:2px"></span>Body Fat % · ${SCALE_SOURCES[k].label} →</span>`).join("")}
     </div>
   </div>`:""}
 
@@ -3762,6 +3802,8 @@ function renderBody() {
     </div>
   </div>`:""}
 
+  ${glCardHTML()}
+
   <div class="card"><div class="ct">History</div>
     ${ST.bodyStats.length===0?'<div class="empty"><div class="empty-icon">📊</div><div>No stats yet.</div></div>':
       [...ST.bodyStats].sort((a,b)=>new Date(b.date)-new Date(a.date)).map(s=>{
@@ -3781,10 +3823,30 @@ function renderBodyModal() {
   return `<div class="moverlay" data-action="close-body"><div class="modal" onclick="event.stopPropagation()">
     <div class="mhandle"></div><div class="mtitle">${isEdit ? "EDIT ENTRY" : "LOG BODY STATS"}</div>
     <div class="fgrp"><label class="flbl">Date</label><input class="finput" type="date" id="stat-date" value="${isEdit ? e.date : today()}"></div>
+    <div class="fgrp"><label class="flbl">Scale / source</label>
+      <select class="finput" id="stat-source">
+        ${Object.keys(SCALE_SOURCES).map(function(k){ var cur = isEdit ? statSource(e) : S.get("last_scale_source","bodyfit"); return `<option value="${k}"${cur===k?" selected":""}>${SCALE_SOURCES[k].label}</option>`; }).join("")}
+      </select>
+    </div>
     <div class="igrid">
       <div class="fgrp"><label class="flbl">Weight (lbs)</label><input class="finput" type="number" inputmode="decimal" id="stat-weight" placeholder="170" value="${v('weight')}"></div>
       <div class="fgrp"><label class="flbl">Body Fat %</label><input class="finput" type="number" inputmode="decimal" id="stat-bf" placeholder="19" value="${v('bf')}"></div>
     </div>
+    <details style="margin:2px 0 12px"${isEdit && (e.visceral_fat||e.muscle_mass||e.seg) ? " open" : ""}>
+      <summary style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--amber,#f59e0b);cursor:pointer;margin-bottom:8px">BodyFit extras (optional)</summary>
+      <div class="igrid">
+        <div class="fgrp"><label class="flbl">Visceral fat</label><input class="finput" type="number" inputmode="decimal" id="stat-visc" placeholder="index" value="${v('visceral_fat')}"></div>
+        <div class="fgrp"><label class="flbl">Muscle mass (lbs)</label><input class="finput" type="number" inputmode="decimal" id="stat-musc" placeholder="lbs" value="${v('muscle_mass')}"></div>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin:6px 0">Segmental muscle (lbs)</div>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">
+        ${SEG_ZONES.map(function(z){ return `<div><div style="font-size:10px;color:var(--muted);text-align:center;margin-bottom:2px">${z[1]}</div><input class="finput" style="padding:8px 4px;text-align:center" type="number" inputmode="decimal" id="stat-segm-${z[0]}" value="${(isEdit&&e.seg&&e.seg.m&&e.seg.m[z[0]])||""}"></div>`; }).join("")}
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin:10px 0 6px">Segmental fat (lbs)</div>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">
+        ${SEG_ZONES.map(function(z){ return `<div><div style="font-size:10px;color:var(--muted);text-align:center;margin-bottom:2px">${z[1]}</div><input class="finput" style="padding:8px 4px;text-align:center" type="number" inputmode="decimal" id="stat-segf-${z[0]}" value="${(isEdit&&e.seg&&e.seg.f&&e.seg.f[z[0]])||""}"></div>`; }).join("")}
+      </div>
+    </details>
     <div style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin:4px 0 10px">Measurements (inches) — all optional</div>
     <div class="igrid">
       <div class="fgrp"><label class="flbl">Waist</label><input class="finput" type="number" inputmode="decimal" id="stat-waist" placeholder="36" value="${v('waist')}"></div>
@@ -4139,10 +4201,13 @@ function renderChartWB() {
   ST.charts["chart-wb"] = new Chart(wbEl.getContext("2d"), {
     data:{labels, datasets:[
       {type:"line",label:"Weight (lbs)",data:stats.map(s=>s.weight||null),borderColor:"#4f8ef7",backgroundColor:"rgba(79,142,247,.1)",borderWidth:2.5,pointBackgroundColor:"#4f8ef7",pointRadius:4,fill:true,tension:.35,spanGaps:true,yAxisID:"y"},
-      {type:"line",label:"Body Fat %",data:stats.map(s=>s.bf||null),borderColor:"#ef4444",backgroundColor:"rgba(239,68,68,.0)",borderWidth:2.5,pointBackgroundColor:"#ef4444",pointRadius:4,fill:false,tension:.35,spanGaps:true,yAxisID:"y2"}
-    ]},
+    ].concat(Object.keys(SCALE_SOURCES).filter(function(k){return stats.some(function(s){return s.bf && statSource(s)===k;});}).map(function(k){
+      var col=SCALE_SOURCES[k].color;
+      // one dataset per scale: gaps bridge within a scale only, never across a scale switch
+      return {type:"line",label:"Body Fat % · "+SCALE_SOURCES[k].label,data:stats.map(function(s){return (s.bf && statSource(s)===k)?s.bf:null;}),borderColor:col,backgroundColor:"rgba(0,0,0,0)",borderWidth:2.5,pointBackgroundColor:col,pointRadius:4,fill:false,tension:.35,spanGaps:true,yAxisID:"y2"};
+    }))},
     options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
-      plugins:{legend:{display:false},tooltip:{backgroundColor:"rgba(18,18,26,.95)",borderColor:"#2a2a3a",borderWidth:1,titleColor:"#f0f0f8",bodyColor:"#9090aa",callbacks:{label:function(ctx){return ctx.dataset.label+": "+ctx.parsed.y+(ctx.datasetIndex===1?"%":" lbs");}}}},
+      plugins:{legend:{display:false},tooltip:{backgroundColor:"rgba(18,18,26,.95)",borderColor:"#2a2a3a",borderWidth:1,titleColor:"#f0f0f8",bodyColor:"#9090aa",callbacks:{label:function(ctx){return ctx.dataset.label+": "+ctx.parsed.y+(ctx.dataset.yAxisID==="y2"?"%":" lbs");}}}},
       scales:{x:{ticks:{color:tickColor,font:{size:9},maxRotation:45},grid:{color:gridColor}},y:{position:"left",ticks:{color:"#4f8ef7",font:{size:9},callback:v=>v+" lbs"},grid:{color:gridColor},title:{display:true,text:"Weight",color:"#4f8ef7",font:{size:10}}},y2:{position:"right",ticks:{color:"#ef4444",font:{size:9},callback:function(v){return parseFloat(v).toFixed(1)+"%";}},grid:{drawOnChartArea:false},title:{display:true,text:"Body Fat %",color:"#ef4444",font:{size:10}}}}}
   });
 }
@@ -4169,9 +4234,180 @@ function renderChartMeas() {
   });
 }
 
+// ══════════════════════════════════════════════════
+// GLUCOSE — CSV import (Stelo / Dexcom Clarity), chart, meal response
+// Readings are stored compactly as [epoch_ms, mg_dl] pairs
+// ══════════════════════════════════════════════════
+var GL_MAX_DAYS = 90;
+function glLoad(){ var a = S.get("gl", []); return Array.isArray(a) ? a : []; }
+function glParseLine(line){
+  var out=[], cur="", q=false;
+  for(var i=0;i<line.length;i++){
+    var ch=line[i];
+    if(ch==='"'){ if(q && line[i+1]==='"'){ cur+='"'; i++; } else q=!q; }
+    else if(ch===","&&!q){ out.push(cur); cur=""; }
+    else cur+=ch;
+  }
+  out.push(cur); return out;
+}
+function glParseCSV(text){
+  var lines = text.replace(/^﻿/,"").split(/\r?\n/).filter(function(l){return l.trim();});
+  var hdr=-1, tsCol=-1, gCol=-1, mmol=false;
+  for(var i=0;i<Math.min(lines.length,25) && hdr<0;i++){
+    var cells = glParseLine(lines[i]).map(function(c){return c.trim().toLowerCase();});
+    var t = cells.findIndex(function(c){return /timestamp/.test(c);});
+    if(t<0) t = cells.findIndex(function(c){return /date\s*time|datetime/.test(c);});
+    if(t<0) t = cells.findIndex(function(c){return /^(start|time|date)\b/.test(c);});
+    var g = cells.findIndex(function(c){return /glucose/.test(c) && !/rate|change/.test(c);});
+    if(g<0) g = cells.findIndex(function(c){return c==="value"||c==="reading"||/^mg\/?dl$/.test(c);});
+    if(t>=0 && g>=0){ hdr=i; tsCol=t; gCol=g; mmol=/mmol/.test(cells[g]); }
+  }
+  var rows=[];
+  if(hdr<0) return {rows:rows};
+  for(var j=hdr+1;j<lines.length;j++){
+    var c = glParseLine(lines[j]);
+    var v = parseFloat(c[gCol]);
+    if(!isFinite(v)) continue;            // "Low"/"High"/blank rows
+    if(mmol) v = v*18.0182;
+    var raw = (c[tsCol]||"").trim();
+    var ms = new Date(raw).getTime();
+    if(!isFinite(ms)) ms = new Date(raw.replace(" ","T")).getTime();
+    if(!isFinite(ms) || v<20 || v>600) continue;
+    rows.push([ms, Math.round(v)]);
+  }
+  return {rows:rows};
+}
+function glMerge(rows){
+  var m = new Map(); glLoad().forEach(function(r){ m.set(r[0], r[1]); });
+  var before = m.size;
+  rows.forEach(function(r){ m.set(r[0], r[1]); });
+  var cutoff = Date.now() - GL_MAX_DAYS*86400000;
+  var arr = Array.from(m.entries()).filter(function(e){return e[0]>=cutoff;}).sort(function(a,b){return a[0]-b[0];});
+  S.set("gl", arr);
+  return Math.max(0, m.size - before);
+}
+// Back up to Supabase (table glucose_readings — see glucose_readings.sql). Local copy is the source of truth.
+function glPush(rows){
+  var chunks=[]; for(var i=0;i<rows.length;i+=500) chunks.push(rows.slice(i,i+500));
+  var p = Promise.resolve(true);
+  chunks.forEach(function(ch){
+    p = p.then(function(ok){
+      if(!ok) return false;
+      return sbUpsert("glucose_readings", ch.map(function(r){ return {id:String(r[0]), ts:new Date(r[0]).toISOString(), mgdl:r[1], source:"stelo"}; }));
+    });
+  });
+  return p.then(function(ok){ if(!ok) console.warn("glucose not backed up to Supabase — run glucose_readings.sql. Readings are kept on this device."); });
+}
+function glPull(){
+  if(ST.glPulled) return; ST.glPulled = true;
+  var got=[], page=0;
+  function next(){
+    return fetch(SUPA_URL+"/rest/v1/glucose_readings?select=ts,mgdl&order=ts.desc",
+      {headers:Object.assign({}, sbHeaders(), {"Range-Unit":"items","Range":(page*1000)+"-"+(page*1000+999)})})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(rows){
+        if(!rows) return;
+        rows.forEach(function(r){ var ms=Date.parse(r.ts); if(isFinite(ms)) got.push([ms, Math.round(r.mgdl)]); });
+        if(rows.length===1000 && page<30){ page++; return next(); }
+      });
+  }
+  return next().then(function(){
+    if(got.length){ var added = glMerge(got); if(added>0 && ST.tab==="body"){ (typeof renderKeepScroll==="function"?renderKeepScroll:render)(); } }
+  }).catch(function(){});
+}
+function glWindow(days){
+  var all = glLoad(); if(!all.length) return [];
+  var cutoff = days>0 ? Date.now()-days*86400000 : 0;
+  return all.filter(function(r){return r[0]>=cutoff;});
+}
+function glStats(rows){
+  if(!rows.length) return null;
+  var vals = rows.map(function(r){return r[1];}), n = vals.length;
+  var avg = vals.reduce(function(a,b){return a+b;},0)/n;
+  var sd = Math.sqrt(vals.reduce(function(a,v){return a+(v-avg)*(v-avg);},0)/n);
+  var inr = vals.filter(function(v){return v>=70 && v<=140;}).length;
+  return {n:n, avg:Math.round(avg), sd:Math.round(sd), min:Math.min.apply(null,vals), max:Math.max.apply(null,vals), tir:Math.round(100*inr/n)};
+}
+// Meal response: glucose at the time food was logged vs. the peak over the next 2h.
+// Uses the log timestamp (entry id), so it reflects when you LOGGED, not necessarily when you ate.
+function glMealEvents(days){
+  var all = glLoad(); if(all.length<20) return [];
+  var cutoff = days>0 ? Date.now()-days*86400000 : 0;
+  var foods = ST.nutritionLogs.filter(function(l){return l.type==="food";}).map(function(l){
+    var ts = parseInt(l.id,10); if(!(ts>1.5e12)) return null;
+    var d = new Date(ts), ld = d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+    if(ld!==l.date) return null;            // back-dated entry: id time is meaningless
+    return {ts:ts, name:l.name, cal:l.cal||0, p:l.p||0, c:l.c||0};
+  }).filter(function(x){return x && x.ts>=cutoff;}).sort(function(a,b){return a.ts-b.ts;});
+  var events=[], cur=null;
+  foods.forEach(function(f){
+    if(cur && f.ts-cur.last<=20*60000){ cur.items.push(f.name); cur.c+=f.c; cur.p+=f.p; cur.cal+=f.cal; cur.last=f.ts; }
+    else { cur={ts:f.ts,last:f.ts,items:[f.name],c:f.c,p:f.p,cal:f.cal}; events.push(cur); }
+  });
+  return events.map(function(ev){
+    var base = all.filter(function(r){return r[0]>=ev.ts-15*60000 && r[0]<=ev.ts+5*60000;});
+    var post = all.filter(function(r){return r[0]>ev.ts && r[0]<=ev.ts+120*60000;});
+    if(!base.length || post.length<6) return null;
+    var b = Math.round(base.reduce(function(a,r){return a+r[1];},0)/base.length);
+    var pk = post.reduce(function(m,r){return r[1]>m[1]?r:m;}, post[0]);
+    return {ts:ev.ts, items:ev.items, c:Math.round(ev.c), p:Math.round(ev.p), cal:Math.round(ev.cal), base:b, peak:pk[1], rise:pk[1]-b, mins:Math.round((pk[0]-ev.ts)/60000)};
+  }).filter(Boolean);
+}
+function glCardHTML(){
+  var days = ST.glRange==null ? 3 : ST.glRange;
+  var ranges = [{v:1,l:"24H"},{v:3,l:"3D"},{v:7,l:"7D"},{v:14,l:"14D"},{v:0,l:"All"}];
+  var rows = glWindow(days), st = glStats(rows), total = glLoad();
+  var last = total.length ? total[total.length-1][0] : null;
+  var fmtT = function(ms){ return new Date(ms).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}); };
+  var events = st ? glMealEvents(days).slice(-12).reverse() : [];
+  var importBtn = `<label style="cursor:pointer;display:inline-block;background:var(--bg3);border:1px solid var(--border);border-radius:var(--rs);padding:8px 14px;font-size:12px;font-weight:700;color:var(--accent)">⬆ Import Stelo CSV<input type="file" id="gl-file" accept=".csv,text/csv,text/plain" style="display:none"></label>`;
+  return `
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <div class="ct" style="margin-bottom:0">Glucose (Stelo)</div>
+      ${st?`<div style="display:flex;gap:4px">${ranges.map(function(r){return `<button data-range-gl="${r.v}" style="padding:4px 8px;border-radius:var(--rs);font-size:11px;font-weight:700;cursor:pointer;font-family:var(--font-b);border:1px solid ${days===r.v?"var(--accent)":"var(--border)"};background:${days===r.v?"rgba(79,142,247,.15)":"var(--bg3)"};color:${days===r.v?"var(--accent)":"var(--muted)"}">${r.l}</button>`;}).join("")}</div>`:""}
+    </div>
+    ${!st?`<div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:12px">No glucose data yet. Export your readings as a CSV (Dexcom Clarity / Stelo export) and import it here. Re-importing is safe — duplicates are ignored.</div>`:`
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px">
+      ${[["Avg",st.avg,""],["In 70–140",st.tir,"%"],["Range",st.min+"–"+st.max,""],["Swing (SD)",st.sd,""]].map(function(x){return `<div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted);margin-bottom:2px">${x[0]}</div><div style="font-weight:700;font-size:15px">${x[1]}<span style="font-size:10px;color:var(--muted)">${x[2]}</span></div></div>`;}).join("")}
+    </div>
+    <div style="position:relative;height:190px"><canvas id="chart-gl"></canvas></div>
+    ${events.length?`<div style="font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin:14px 0 6px">Meal response (2h after logging)</div>
+      ${events.map(function(e){ var col = e.rise>=40?"var(--red,#ef4444)":e.rise>=25?"var(--yellow,#eab308)":"var(--green,#22c55e)"; return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)">
+        <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e.items.join(", ")}</div><div style="font-size:11px;color:var(--muted)">${fmtT(e.ts)} · ${e.c}g carbs · ${e.p}g protein</div></div>
+        <div style="text-align:right;flex-shrink:0"><div style="font-weight:800;font-size:14px;color:${col}">+${e.rise}</div><div style="font-size:10px;color:var(--muted)">${e.base}→${e.peak} @ ${e.mins}m</div></div></div>`; }).join("")}
+      <div style="font-size:10px;color:var(--muted);margin-top:6px">Based on when you logged each food, not necessarily when you ate it.</div>`:""}
+    `}
+    <div style="display:flex;align-items:center;gap:10px;margin-top:12px">${importBtn}${last?`<span style="font-size:11px;color:var(--muted)">${total.length.toLocaleString()} readings · latest ${fmtT(last)}</span>`:""}</div>
+    ${ST.glMsg?`<div style="font-size:12px;color:var(--green,#22c55e);margin-top:8px">${ST.glMsg}</div>`:""}
+  </div>`;
+}
+function renderChartGlucose(){
+  if(ST.tab!=="body" || typeof Chart==="undefined") return;
+  var el = document.getElementById("chart-gl"); if(!el) return;
+  var days = ST.glRange==null ? 3 : ST.glRange;
+  var rows = glWindow(days); if(rows.length<2) return;
+  var step = Math.ceil(rows.length/700), pts = rows.filter(function(_,i){return i%step===0;});
+  var labelOpt = days>0 && days<=3 ? {weekday:"short",hour:"numeric"} : {month:"short",day:"numeric"};
+  var labels = pts.map(function(r){ return new Date(r[0]).toLocaleString("en-US",labelOpt); });
+  var gridColor="#2a2a3a", tickColor="#6b6b88";
+  if(ST.charts["chart-gl"]){ try{ST.charts["chart-gl"].destroy();}catch(e){} delete ST.charts["chart-gl"]; }
+  var flat = function(v,l){ return {type:"line",label:l,data:pts.map(function(){return v;}),borderColor:"rgba(144,144,170,.45)",borderWidth:1,borderDash:[4,4],pointRadius:0,fill:false}; };
+  ST.charts["chart-gl"] = new Chart(el.getContext("2d"), {
+    data:{labels:labels, datasets:[
+      {type:"line",label:"Glucose (mg/dL)",data:pts.map(function(r){return r[1];}),borderColor:"#06b6d4",backgroundColor:"rgba(6,182,212,.08)",borderWidth:2,pointRadius:0,fill:true,tension:.25},
+      flat(70,"70"), flat(140,"140")
+    ]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},
+      plugins:{legend:{display:false},tooltip:{filter:function(i){return i.datasetIndex===0;},backgroundColor:"rgba(18,18,26,.95)",borderColor:"#2a2a3a",borderWidth:1,titleColor:"#f0f0f8",bodyColor:"#9090aa",callbacks:{label:function(ctx){return ctx.parsed.y+" mg/dL";}}}},
+      scales:{x:{ticks:{color:tickColor,font:{size:9},maxTicksLimit:8,maxRotation:0},grid:{color:gridColor}},y:{suggestedMin:60,suggestedMax:160,ticks:{color:tickColor,font:{size:9}},grid:{color:gridColor}}}}
+  });
+}
+
 function renderCharts() {
   renderChartWB();
   renderChartMeas();
+  renderChartGlucose();
 }
 
 // ══════════════════════════════════════════════════
@@ -4714,6 +4950,22 @@ function attachAll() {
     renderChartMeas();
   }));
 
+  // GLUCOSE
+  $("#gl-file")?.addEventListener("change", function(){
+    var inp=this, f=inp.files && inp.files[0]; if(!f) return;
+    f.text().then(function(txt){
+      var res=glParseCSV(txt);
+      if(!res.rows.length){ alert("Couldn't find glucose readings in that file. Expected a CSV with a timestamp column and a glucose (mg/dL) column."); inp.value=""; return; }
+      var added=glMerge(res.rows); glPush(res.rows);
+      ST.glMsg="Imported "+res.rows.length.toLocaleString()+" readings ("+added.toLocaleString()+" new)";
+      (typeof renderKeepScroll==="function"?renderKeepScroll:render)();
+    });
+  });
+  $$("[data-range-gl]").forEach(el=>el.addEventListener("click",()=>{
+    ST.glRange=parseInt(el.dataset.rangeGl);
+    (typeof renderKeepScroll==="function"?renderKeepScroll:render)();
+  }));
+
   // BODY MODAL
   $("[data-action='open-body']")?.addEventListener("click",()=>{ST.showBodyModal=true;ST.editingStat=null;render();});
   $("[data-action='close-body']")?.addEventListener("click",()=>{ST.showBodyModal=false;ST.editingStat=null;render();});
@@ -4733,6 +4985,17 @@ function attachAll() {
       l_thigh:   parseFloat($("#stat-l-thigh")?.value)||null,
       sleep:     parseFloat($("#stat-sleep")?.value)||null,
       notes:     $("#stat-notes")?.value||"",
+      source:       $("#stat-source")?.value || "body_plus",
+      visceral_fat: parseFloat($("#stat-visc")?.value)||null,
+      muscle_mass:  parseFloat($("#stat-musc")?.value)||null,
+      seg:          (function(){
+        var m={}, f={}, any=false;
+        SEG_ZONES.forEach(function(z){
+          var mv=parseFloat($("#stat-segm-"+z[0])?.value), fv=parseFloat($("#stat-segf-"+z[0])?.value);
+          if(mv){m[z[0]]=mv;any=true;} if(fv){f[z[0]]=fv;any=true;}
+        });
+        return any ? {m:m,f:f} : null;
+      })(),
       // Preserve existing photos — never overwrite with null on edit
       photo_path: editing ? editing.photo_path||null : null
     };
@@ -4742,6 +5005,7 @@ function attachAll() {
     } else {
       ST.bodyStats.unshift(stat);
     }
+    try{ S.set("last_scale_source", stat.source); }catch(e2){}
     saveBodyStat(stat); ST.showBodyModal=false; ST.editingStat=null; render();
   });
   // SETTINGS
@@ -5634,7 +5898,9 @@ function boot() {
 
     if(wl !== null) {
       ST.workoutLogs   = wl.map(function(r)  { return {id:r.id, dayId:r.day_id, date:r.date, duration:r.duration, exercises:r.exercises||[]}; });
-      ST.bodyStats     = bs.map(function(r)  { return {id:r.id, date:r.date, weight:r.weight, bf:r.bf, waist:r.waist, chest:r.chest, hips:r.hips, r_arm:r.r_arm, l_arm:r.l_arm, r_thigh:r.r_thigh, l_thigh:r.l_thigh, sleep:r.sleep, notes:r.notes, photo_path:r.photo_path||null}; });
+      ST.bodyStats     = bs.map(function(r)  { return {id:r.id, date:r.date, weight:r.weight, bf:r.bf, waist:r.waist, chest:r.chest, hips:r.hips, r_arm:r.r_arm, l_arm:r.l_arm, r_thigh:r.r_thigh, l_thigh:r.l_thigh, sleep:r.sleep, notes:r.notes, photo_path:r.photo_path||null, source:r.source||null, visceral_fat:r.visceral_fat||null, muscle_mass:r.muscle_mass||null, seg:r.seg||null}; });
+      // Keep source/BodyFit fields saved on this device if Supabase doesn't have the columns yet
+      (function(){ var lb={}; (S.get("bs",[])||[]).forEach(function(x){lb[x.id]=x;}); ST.bodyStats.forEach(function(st){ var l=lb[st.id]; if(!l) return; BODY_EXTRA_KEYS.forEach(function(k){ if((st[k]===null||st[k]===undefined) && l[k]) st[k]=l[k]; }); }); })();
       ST.nutritionLogs = nl.map(function(r)  { return {id:r.id, date:r.date, type:r.type, name:r.name, grams:r.grams, cal:r.cal, p:r.p, c:r.c, f:r.f, liters:r.liters}; });
       const airFromSupabase = air.map(function(r) { return {id:r.id, date:r.date, windowStart:r.window_start||null, report:r.report, notes:r.notes||"", snapshot:r.snapshot}; });
       const localIds = new Set(airFromSupabase.map(function(r){return r.id;}));
@@ -5670,6 +5936,7 @@ function boot() {
       S.set("cf",  ST.customFoods);
       S.set("dl",  ST.dailyLogs);
       ST.online = true;
+      setTimeout(function(){ try{ glPull(); }catch(e){} }, 1500);
     } else {
       loadFromCache();
     }
