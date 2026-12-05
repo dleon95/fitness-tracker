@@ -1969,15 +1969,7 @@ function renderDashboard() {
     </div>`;
   })()}
 
-  <div class="card">
-    <div class="ct">💾 Backup & Restore</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">Export your data as a JSON file. Any future version of this app will import it and keep all your progress.</div>
-    <div style="display:flex;gap:10px">
-      <button class="btn bs" style="flex:1;font-size:13px" data-action="export">⬇ Export</button>
-      <label class="btn bg" style="flex:1;font-size:13px;cursor:pointer">⬆ Import<input type="file" accept=".json" id="import-file" style="display:none"></label>
-    </div>
-    <div style="margin-top:10px;font-size:11px;color:var(--muted)">${ST.workoutLogs.length} workouts · ${ST.bodyStats.length} body entries · ${ST.nutritionLogs.filter(l=>l.type==="food").length} food logs</div>
-  </div>`;
+`;
 
   return `
   <div class="ph"><div class="pt">${(PROFILES[ACTIVE_PROFILE]?.label||"").toUpperCase()}'S TRACKER</div><div class="ps">${(()=>{
@@ -2059,15 +2051,7 @@ function renderDashboard() {
     </div>`;
   })()}
 
-  <div class="card">
-    <div class="ct">💾 Backup & Restore</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">Export your data as a JSON file. Any future version of this app will import it and keep all your progress.</div>
-    <div style="display:flex;gap:10px">
-      <button class="btn bs" style="flex:1;font-size:13px" data-action="export">⬇ Export</button>
-      <label class="btn bg" style="flex:1;font-size:13px;cursor:pointer">⬆ Import<input type="file" accept=".json" id="import-file" style="display:none"></label>
-    </div>
-    <div style="margin-top:10px;font-size:11px;color:var(--muted)">${ST.workoutLogs.length} workouts · ${ST.bodyStats.length} body entries · ${ST.nutritionLogs.filter(l=>l.type==="food").length} food logs</div>
-  </div>`;
+`;
 }
 
 // ── WORKOUT DAY PICKER ─────────────────────────────
@@ -3534,6 +3518,14 @@ function renderSettings() {
 
     ${wdSettingsHTML()}
     <div style="height:20px"></div>
+    <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:10px">💾 Backup & Restore</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">Export your data as a JSON file, or import one from a previous export.</div>
+    <div style="display:flex;gap:10px">
+      <button class="btn bs" style="flex:1;font-size:13px" data-action="export">⬇ Export</button>
+      <label class="btn bg" style="flex:1;font-size:13px;cursor:pointer">⬆ Import<input type="file" accept=".json" id="import-file" style="display:none"></label>
+    </div>
+    <div style="margin-top:10px;font-size:11px;color:var(--muted)">${ST.workoutLogs.length} workouts · ${ST.bodyStats.length} body entries · ${ST.nutritionLogs.filter(l=>l.type==="food").length} food logs</div>
+    <div style="height:20px"></div>
     <div style="font-size:11px;color:var(--muted);text-align:center">More settings coming soon</div>
   </div></div>`;
 }
@@ -3630,7 +3622,7 @@ function buildStatEntryHTML(s, isExpanded, hasPhoto, isUploading) {
   return `
     <div data-exp-stat="${s.id}" style="display:flex;align-items:center;padding:12px 0;cursor:pointer;gap:10px">
       <div style="flex:1">
-        <div style="font-weight:600;font-size:14px">${fmtDate(s.date)} <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;margin-left:4px;color:${SCALE_SOURCES[statSource(s)].color};border:1px solid ${SCALE_SOURCES[statSource(s)].color}">${SCALE_SOURCES[statSource(s)].label}</span></div>
+        <div style="font-weight:600;font-size:14px">${fmtDate(s.date)} <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;margin-left:4px;color:${SCALE_SOURCES[statSource(s)].color};border:1px solid ${SCALE_SOURCES[statSource(s)].color}">${SCALE_SOURCES[statSource(s)].label}</span>${s.origin==="withings"&&wdTime(s)?` <span style="font-size:11px;font-weight:500;color:var(--muted)">${wdTime(s)}</span>`:""}</div>
         <div style="font-size:12px;color:var(--muted);margin-top:2px">
           ${s.weight?s.weight+" lbs":""} ${s.bf?`· ${s.bf}% BF`:""} ${s.weight&&s.bf?`· ${getLean(s.weight,s.bf)} lbs lean`:""}
           ${s.waist?` · W:${s.waist}"`:""}${s.chest?` · Ch:${s.chest}"`:""}
@@ -4438,8 +4430,21 @@ function wdConnected(){ return !!wdToken(); }
 function wdVal(m){ return m.value * Math.pow(10, m.unit); }
 function wdRound(x, d){ var f = Math.pow(10, d==null?1:d); return Math.round(x*f)/f; }
 function wdLocalDate(sec, tz){
-  try { return new Date(sec*1000).toLocaleDateString("en-CA", {timeZone: tz || undefined}); }
-  catch(e){ return new Date(sec*1000).toLocaleDateString("en-CA"); }
+  // Build YYYY-MM-DD ourselves; toLocaleDateString("en-CA") is not the same on every browser
+  try{
+    var parts = new Intl.DateTimeFormat("en-US", {timeZone: tz || undefined, year:"numeric", month:"2-digit", day:"2-digit"}).formatToParts(new Date(sec*1000));
+    var o = {}; parts.forEach(function(x){ o[x.type] = x.value; });
+    return o.year + "-" + o.month + "-" + o.day;
+  }catch(e){
+    var d = new Date(sec*1000);
+    return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+  }
+}
+function wdTime(s){
+  try{
+    var x = s.extra; if(!x || !x.ts) return "";
+    return new Date(x.ts*1000).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit", timeZone: x.tz || undefined});
+  }catch(e){ return ""; }
 }
 function wdAgo(ms){
   var m = Math.round((Date.now()-ms)/60000);
@@ -4477,24 +4482,42 @@ function wdSourceOf(byType, segs, g){
 }
 
 function wdGroupsToStats(groups){
-  var best = {}, models = S.get("wd_models", {});
-  (groups || []).forEach(function(g){
-    var ms = g.measures || [], byType = {}, segs = [];
-    ms.forEach(function(m){
-      if(m.type===173 || m.type===174 || m.type===175) segs.push(m);
-      else if(!(m.type in byType)) byType[m.type] = m;
+  var models = S.get("wd_models", {});
+  // One weigh-in can arrive as several groups (weight in one, segmental/visceral in another).
+  // Join groups from the same scale that are within 15 minutes of each other.
+  var sorted = (groups || []).slice().sort(function(a,b){ return a.date - b.date; });
+  var clusters = [];
+  sorted.forEach(function(g){
+    var mk = String(g.model_id || g.model || "unknown");
+    var c = null;
+    for(var i = clusters.length-1; i >= 0 && !c; i--){
+      if(clusters[i].mk === mk && g.date - clusters[i].last <= 900) c = clusters[i];
+    }
+    if(!c){ c = {mk:mk, first:g, last:g.date, groups:[]}; clusters.push(c); }
+    c.groups.push(g); c.last = g.date;
+  });
+  var best = {};
+  clusters.forEach(function(c){
+    var byType = {}, segs = [], segSeen = {};
+    c.groups.forEach(function(g){
+      (g.measures || []).forEach(function(m){
+        if(m.type===173 || m.type===174 || m.type===175){
+          var k = m.type + ":" + m.position + ":" + m.value;
+          if(!segSeen[k]){ segSeen[k] = 1; segs.push(m); }
+        } else if(!(m.type in byType)) byType[m.type] = m;
+      });
     });
-    if(!(byType[1] || byType[6] || byType[76] || byType[5] || segs.length)) return;   // not a body-composition reading
-    var src = wdSourceOf(byType, segs, g), date = wdLocalDate(g.date, g.timezone), key = date + "|" + src;
-    var mk = String(g.model_id || g.model || "unknown"); models[mk] = (models[mk]||0) + 1;
-    if(best[key] && best[key].g.date <= g.date) return;     // keep the first weigh-in of the day per scale
-    best[key] = {g:g, byType:byType, segs:segs, src:src, date:date};
+    if(!(byType[1] || byType[6] || byType[76] || byType[5] || segs.length)) return;
+    var g0 = c.first, src = wdSourceOf(byType, segs, g0), date = wdLocalDate(g0.date, g0.timezone), key = date + "|" + src;
+    models[c.mk] = (models[c.mk]||0) + 1;
+    if(best[key] && best[key].g.date <= g0.date) return;     // keep the first weigh-in of the day per scale
+    best[key] = {g:g0, byType:byType, segs:segs, src:src, date:date};
   });
   S.set("wd_models", models);
   return Object.keys(best).map(function(k){
     var b = best[k], bt = b.byType;
     var lb = function(t, d){ return bt[t] ? wdRound(wdVal(bt[t]) * WD_LB, d==null?1:d) : null; };
-    var extra = {grpid:b.g.grpid, ts:b.g.date, model_id:b.g.model_id || null};
+    var extra = {grpid:b.g.grpid, ts:b.g.date, tz:b.g.timezone || null, model_id:b.g.model_id || null};
     var ff = lb(5), fm = lb(8), hy = lb(77), bo = lb(88), ec = lb(168), ic = lb(169);
     if(ff) extra.fat_free_lbs = ff;
     if(fm) extra.fat_mass_lbs = fm;
@@ -4505,7 +4528,7 @@ function wdGroupsToStats(groups){
     if(bt[226]) extra.bmr = Math.round(wdVal(bt[226]));
     if(bt[227]) extra.metabolic_age = Math.round(wdVal(bt[227]));
     if(b.segs.length) extra.seg_raw = b.segs.map(function(m){
-      var o = {t:m.type, lbs:wdRound(wdVal(m) * WD_LB, 2)};
+      var o = {t:m.type, lbs:wdRound(wdVal(m) * WD_LB, 2), raw:wdRound(wdVal(m), 3)};
       ["position","fm","algo"].forEach(function(f){ if(m[f] !== undefined) o[f] = m[f]; });
       return o;
     });
@@ -4585,6 +4608,25 @@ function wdMergeWatch(list){
   }
 }
 
+// Fill the Nutrition-tab steps/sleep fields from the watch. A value you typed yourself is left alone.
+function wdAutofillDaily(list){
+  var map = S.get("wd_autofill", {}), changed = false;
+  list.forEach(function(w){
+    var steps = w.steps ? Math.round(w.steps) : 0;
+    var sleep = w.sleep_total_s ? Math.round(w.sleep_total_s/360)/10 : 0;
+    if(!steps && !sleep) return;
+    var ex = getDailyLog(w.date) || {}, last = map[w.date] || {}, up = {};
+    if(steps && (!ex.steps || ex.steps === last.steps) && ex.steps !== steps){ up.steps = steps; }
+    if(sleep && (!ex.sleep_hours || ex.sleep_hours === last.sleep) && ex.sleep_hours !== sleep){ up.sleep_hours = sleep; }
+    if(Object.keys(up).length){
+      upsertDailyLog(w.date, up);
+      map[w.date] = {steps: up.steps || last.steps, sleep: up.sleep_hours || last.sleep};
+      changed = true;
+    }
+  });
+  if(changed) S.set("wd_autofill", map);
+}
+
 function wdPull(){
   if(ST.wdPulled) return; ST.wdPulled = true;
   sbSelect("watch_daily", "date").then(function(rows){
@@ -4602,9 +4644,18 @@ function wdPull(){
 
 function wdRefresh(){ (typeof renderKeepScroll==="function" ? renderKeepScroll : render)(); }
 
-async function wdSync(){
+function wdBusyUI(){ return !!(ST.showBodyModal || ST.showFoodModal || ST.showSettings || ST.showMealBuilder || ST.editingLog || ST.editingCustomFood || ST.showTargetEditor || ST.showCheatPanel); }
+function wdAutoSync(){
+  try{
+    if(!wdConnected() || ST.wdBusy) return;
+    if(Date.now() - (S.get("wd_last_sync", 0) || 0) < 10*60*1000) return;
+    wdSync(true);
+  }catch(e){}
+}
+async function wdSync(auto){
   if(ST.wdBusy) return;
-  ST.wdBusy = true; ST.wdMsg = "Syncing…"; wdRefresh();
+  ST.wdBusy = true;
+  if(!auto){ ST.wdMsg = "Syncing…"; wdRefresh(); }
   try{
     var r = await fetch(WORKER_URL + "/withings/sync", {
       method:"POST",
@@ -4623,6 +4674,7 @@ async function wdSync(){
       var bodyN = wdMergeStats(wdGroupsToStats(j.measures));
       var watch = wdBuildWatch(j);
       wdMergeWatch(watch);
+      try{ wdAutofillDaily(watch); }catch(e){}
       var measErr = (j.errors || []).some(function(e){ return e.indexOf("measures") === 0; });
       if(j.updatetime && !measErr) S.set("wd_since", j.updatetime);
       S.set("wd_last_sync", Date.now());
@@ -4633,7 +4685,8 @@ async function wdSync(){
     ST.wdMsg = "Couldn't reach the sync service: " + e.message;
   }
   ST.wdBusy = false;
-  wdRefresh();
+  if(!auto || (!wdBusyUI() && ST.tab === "body")) wdRefresh();
+  else if(auto && !wdBusyUI()) wdRefresh();
 }
 
 async function wdDisconnect(){
@@ -4663,6 +4716,7 @@ function wdWatchCardHTML(){
   var aSteps = avg("steps"), aSleep = avg("sleep_total_s");
   return `<div class="card">
     <div class="ct">⌚ ScanWatch · last 7 days</div>
+    <div style="font-size:11px;color:var(--muted);margin:-6px 0 10px">Daily totals · updated ${S.get("wd_last_sync",0) ? wdAgo(S.get("wd_last_sync",0)) : "never"}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
       <div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted)">Avg steps</div><div style="font-weight:700;font-size:16px">${aSteps ? aSteps.toLocaleString() : "—"}</div></div>
       <div style="background:var(--bg3);border-radius:var(--rs);padding:8px;text-align:center"><div style="font-size:10px;color:var(--muted)">Avg sleep</div><div style="font-weight:700;font-size:16px">${hm(aSleep)}</div></div>
@@ -4714,8 +4768,7 @@ function wdSettingsHTML(){
         : `<button data-action="wd-connect" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--rs);padding:8px 12px;font-size:12px;font-weight:700;color:var(--accent);cursor:pointer">Connect</button>`}
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--border);gap:12px">
-      <div><div style="font-weight:600;font-size:14px">Send Withings data to AI Coach</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:2px;line-height:1.5">Off by default. Withings' API terms (article 11.2) don't allow feeding API data to an AI model without their written permission. Turn on at your own risk.</div></div>
+      <div><div style="font-weight:600;font-size:14px">Send Withings data to AI Coach</div></div>
       <div id="toggle-coachWithings" style="flex-shrink:0;width:44px;height:26px;border-radius:99px;background:${on?"var(--accent)":"var(--border)"};cursor:pointer;position:relative;transition:background .2s">
         <div style="position:absolute;top:3px;left:${on?"21px":"3px"};width:20px;height:20px;border-radius:50%;background:white;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.3)"></div>
       </div>
@@ -6207,6 +6260,7 @@ function finishBootAndRender(customPlanLoaded) {
 
 function boot() {
   try{ wdCaptureHash(); }catch(e){}
+  document.addEventListener("visibilitychange", function(){ if(document.visibilityState === "visible") wdAutoSync(); });
   loadTargets();
   loadSettings();
   loadWorkoutProgress();
@@ -6280,7 +6334,7 @@ function boot() {
       S.set("cf",  ST.customFoods);
       S.set("dl",  ST.dailyLogs);
       ST.online = true;
-      setTimeout(function(){ try{ glPull(); }catch(e){} try{ wdPull(); }catch(e){} }, 1500);
+      setTimeout(function(){ try{ glPull(); }catch(e){} try{ wdPull(); }catch(e){} setTimeout(wdAutoSync, 2500); }, 1500);
     } else {
       loadFromCache();
     }
