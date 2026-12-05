@@ -848,7 +848,7 @@ async function lookupFoodWithClaude(query) {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         model: AI_MODEL,
-        max_tokens: 800,
+        max_tokens: 4000,
         messages: [{
           role: "user",
           content: `Look up nutrition info for: "${query}"
@@ -940,7 +940,7 @@ async function lookupFoodFromPhoto(file) {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         model: AI_MODEL,
-        max_tokens: 500,
+        max_tokens: 3000,
         messages: [{
           role: "user",
           content: [
@@ -1505,7 +1505,7 @@ async function runAI() {
   );
 
   // Current workout plan summary for exercise suggestions
-  const planSummary = DAY_ORDER.map(d=>`${d}: ${PLAN[d].exercises.map(e=>e.name+"(${e.sets}×${e.reps})").join(", ")}`).join("\n");
+  const planSummary = DAY_ORDER.map(d=>`${d}: ${PLAN[d].exercises.map(e=>e.name+`(${e.sets}×${e.reps})`).join(", ")}`).join("\n");
   const prompt = `You are Diego's personal AI fitness coach. Analyze his data ${windowLabel} and give a specific, data-driven evaluation.
 
 PROFILE: 30M, 5'10", start 170lbs/19%BF. Goal: body recomp (lose belly fat, build muscle esp. legs). Desk job 8hr+2hr commute. Flat feet. 5am training.
@@ -1584,7 +1584,7 @@ Only suggest changes with clear data evidence. For exercise swaps use exact exer
   try {
     const resp = await fetch("https://fitness-proxy.leonsilvadiego.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({model:AI_MODEL, max_tokens:4096, messages:[{role:"user",content:prompt}]})
+      body: JSON.stringify({model:AI_MODEL, max_tokens:12000, messages:[{role:"user",content:prompt}]})
     });
     const json = await resp.json();
     if(json.error || !json.content?.[0]?.text) throw new Error((json.error && json.error.message) || "Empty response from AI");
@@ -3397,7 +3397,7 @@ Rules:
   try {
     const resp = await fetch("https://fitness-proxy.leonsilvadiego.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({model:AI_MODEL, max_tokens:4096, messages:[{role:"user",content:prompt}]})
+      body: JSON.stringify({model:AI_MODEL, max_tokens:12000, messages:[{role:"user",content:prompt}]})
     });
     const json = await resp.json();
     if(json.error) throw new Error(json.error.message || "AI error");
@@ -4868,7 +4868,7 @@ function attachAll() {
       try {
         var resp = await fetch("https://fitness-proxy.leonsilvadiego.workers.dev", {
           method:"POST", headers:{"Content-Type":"application/json"},
-          body: JSON.stringify({model:AI_MODEL, max_tokens:300, messages:[{role:"user",
+          body: JSON.stringify({model:AI_MODEL, max_tokens:2000, messages:[{role:"user",
             content:`Give me the exercise info for "${query}". Respond ONLY with JSON:
 {"name":"exact exercise name","muscle":"primary muscle group","type":"compound|isolation|bodyweight|cardio","sets":3,"reps":"8-12","rest":"90s","steps":["step 1","step 2"],"proTip":"one tip"}`}]})
         });
@@ -5667,7 +5667,7 @@ function attachFoodModalInner() {
         try {
           var resp = await fetch("https://fitness-proxy.leonsilvadiego.workers.dev", {
             method:"POST", headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({model:AI_MODEL, max_tokens:200, messages:[{role:"user",
+            body: JSON.stringify({model:AI_MODEL, max_tokens:2500, messages:[{role:"user",
               content:`Nutrition for "${query}" per 100g. Respond ONLY with JSON: {"name":"${query}","cal":0,"p":0,"c":0,"f":0}`}]})
           });
           var json = JSON.parse(await resp.text());
